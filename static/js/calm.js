@@ -58,11 +58,17 @@
 			ago: (v, u) => "hace " + v + u,
 		},
 	};
+	/* some in-app browsers block storage: reading it can throw or be null, and that must not stop the page */
+	const store = {
+		get(k) { try { return window.localStorage.getItem(k); } catch (_) { return null; } },
+		set(k, v) { try { window.localStorage.setItem(k, v); } catch (_) {} },
+	};
+	window.INLITX_STORE = store;
 	const LANG_KEY = "inlitx.lang";
 	/* the system's first language decides: any kind of spanish (es, es-ES, es-419...) gets spanish,
 	   every other language gets english. a choice made with the toggle wins after that */
 	const systemLang = ((navigator.languages && navigator.languages[0]) || navigator.language || "en").toLowerCase();
-	let lang = localStorage.getItem(LANG_KEY);
+	let lang = store.get(LANG_KEY);
 	if (lang !== "es" && lang !== "en") lang = /^es(-|$)/.test(systemLang) ? "es" : "en";
 	const t = (k) => (DICT[lang][k] !== undefined ? DICT[lang][k] : DICT.en[k]);
 	const onLang = [];
@@ -82,7 +88,7 @@
 	/* ---------- interface sounds, synthesized, nothing to download ---------- */
 	const sfx = (() => {
 		const KEY = "inlitx.sfx";
-		let on = localStorage.getItem(KEY) !== "0";
+		let on = store.get(KEY) !== "0";
 		let ctx = null, master = null, noiseBuf = null;
 		const last = {};
 
@@ -90,7 +96,7 @@
 			if (ctx) return ctx.state === "running";
 			const AC = window.AudioContext || window.webkitAudioContext;
 			if (!AC) return false;
-			ctx = new AC();
+			try { ctx = new AC(); } catch (_) { return false; }
 			master = ctx.createGain();
 			master.gain.value = 0.55;
 			master.connect(ctx.destination);
@@ -101,7 +107,7 @@
 		};
 		const unlock = () => {
 			ensure();
-			if (ctx && ctx.state !== "running") ctx.resume();
+			if (ctx && ctx.state !== "running") ctx.resume().catch(() => {});
 		};
 		["pointerdown", "keydown", "touchstart"].forEach((e) => window.addEventListener(e, unlock, { passive: true }));
 
@@ -173,7 +179,7 @@
 
 		return {
 			get on() { return on; },
-			set(v) { on = v; localStorage.setItem(KEY, v ? "1" : "0"); },
+			set(v) { on = v; store.set(KEY, v ? "1" : "0"); },
 			unlock,
 			hover() { if (ok("hover", 45)) tone("triangle", 2100, 1500, 0.025, 0.018); },
 			tap() { if (ok("tap", 30)) { tone("sine", 620, 280, 0.08, 0.09); noise(3800, 1.2, 0.03, 0.02); } },
@@ -254,7 +260,7 @@
 
 	$("langBtn").addEventListener("click", () => {
 		lang = lang === "es" ? "en" : "es";
-		localStorage.setItem(LANG_KEY, lang);
+		store.set(LANG_KEY, lang);
 		sfx.toggle(lang === "es");
 		applyLang();
 	});
@@ -284,6 +290,8 @@
 		}, { rootMargin: "0px 0px -6% 0px" });
 		requestAnimationFrame(() => fades.forEach((el) => io.observe(el)));
 	}
+	/* from here on the page shows up; without this mark index.html drops the entrance and shows everything */
+	window.INLITX_READY = true;
 
 	/* clock and christmas */
 	const clock = $("clock");
@@ -301,23 +309,41 @@
 	/* toast */
 	const toast = $("toast");
 	let toastT = 0;
-	const say = (msg) => {
+	const say = (msg, ms = 1800) => {
 		toast.textContent = msg;
 		toast.classList.add("show");
 		clearTimeout(toastT);
-		toastT = setTimeout(() => toast.classList.remove("show"), 1800);
+		toastT = setTimeout(() => toast.classList.remove("show"), ms);
 	};
 
 	/* monero */
 	const xmr = $("xmrCopy");
+	/* the old way to copy, for in-app browsers without clipboard access */
+	const copyOld = (text) => {
+		const a = document.createElement("textarea");
+		a.value = text;
+		a.readOnly = true;
+		a.style.cssText = "position:fixed;top:0;left:0;opacity:0;font-size:16px";
+		document.body.appendChild(a);
+		a.select();
+		a.setSelectionRange(0, text.length);
+		let done = false;
+		try { done = document.execCommand("copy"); } catch (_) {}
+		a.remove();
+		xmr.focus({ preventScroll: true });
+		return done;
+	};
 	xmr.addEventListener("click", async () => {
+		const address = xmr.dataset.address;
+		let done = false;
 		try {
-			await navigator.clipboard.writeText(xmr.dataset.address);
-			sfx.copy();
-			say(t("copied"));
+			await navigator.clipboard.writeText(address);
+			done = true;
 		} catch (_) {
-			say(xmr.dataset.address);
+			done = copyOld(address);
 		}
+		if (done) { sfx.copy(); say(t("copied")); }
+		else say(address, 9000);
 	});
 
 	/* ---------- music: the old record player ---------- */
@@ -346,7 +372,13 @@
 	};
 	const play = () => {
 		if (loaded !== idx) load(idx);
-		audio.play().catch(() => say(t("noplay")));
+		const p = audio.play();
+		/* pausing or changing track while it loads also rejects, and that is not a failure */
+		if (p) p.catch((e) => {
+			if (e && e.name === "AbortError") return;
+			audio.pause();
+			say(t("noplay"));
+		});
 	};
 	const sync = () => {
 		const on = !audio.paused;
@@ -464,7 +496,8 @@
 					}
 				});
 				heat.classList.remove("in");
-				heatGrid.replaceChildren(frag);
+				heatGrid.textContent = "";
+				heatGrid.appendChild(frag);
 				heatSum = sum;
 				heatYear = n === weeks.length;
 				paintSummary();
@@ -519,27 +552,27 @@
 			switch (e.type) {
 				case "PushEvent":
 					if (!p.head) return null;
-					return { key: "push:" + p.head, at: e.created_at, repo: name, url: gh + "/commit/" + p.head, need: API + "/repos/" + repo + "/commits/" + p.head,
+					return { e, key: "push:" + p.head, at: e.created_at, repo: name, url: gh + "/commit/" + p.head, need: API + "/repos/" + repo + "/commits/" + p.head,
 						fill: (c) => icon("commit", "commit") + "<span>" + esc(short(c && c.commit ? c.commit.message.split("\n")[0] : "pushed to " + name, 58)) + "</span>" };
 				case "IssuesEvent": {
 					const i = p.issue;
 					if (!i || !["opened", "closed", "reopened"].includes(p.action)) return null;
 					const done = p.action === "closed";
-					return { key: "issue:" + repo + i.number + p.action, at: e.created_at, repo: name, url: gh + "/issues/" + i.number,
+					return { e, key: "issue:" + repo + i.number + p.action, at: e.created_at, repo: name, url: gh + "/issues/" + i.number,
 						fill: () => icon(done ? "issueDone" : "issue", done ? "done" : "open") + "<span>" + t(done ? "closed" : "opened") + " <b>#" + i.number + "</b> " + esc(short(i.title, 44)) + "</span>" };
 				}
 				case "IssueCommentEvent": {
 					const i = p.issue;
 					if (!i) return null;
 					const isPr = !!i.pull_request;
-					return { key: "comment:" + repo + i.number, at: e.created_at, repo: name, url: (p.comment && p.comment.html_url) || gh + (isPr ? "/pull/" : "/issues/") + i.number,
+					return { e, key: "comment:" + repo + i.number, at: e.created_at, repo: name, url: (p.comment && p.comment.html_url) || gh + (isPr ? "/pull/" : "/issues/") + i.number,
 						fill: () => icon("comment", "") + "<span>" + t("replied") + " <b>#" + i.number + "</b> " + esc(short(i.title, 42)) + "</span>" };
 				}
 				case "PullRequestEvent": {
 					const pr = p.pull_request || {};
 					const n = pr.number || p.number;
 					if (!n) return null;
-					return { key: "pr:" + repo + n + p.action, at: e.created_at, repo: name, url: gh + "/pull/" + n, need: pr.title ? null : API + "/repos/" + repo + "/pulls/" + n,
+					return { e, key: "pr:" + repo + n + p.action, at: e.created_at, repo: name, url: gh + "/pull/" + n, need: pr.title ? null : API + "/repos/" + repo + "/pulls/" + n,
 						fill: (full) => {
 							const x = full || pr;
 							const merged = p.action === "merged" || !!(x.merged || x.merged_at);
@@ -550,20 +583,32 @@
 				}
 				case "ReleaseEvent": {
 					const tag = p.release && p.release.tag_name;
-					return { key: "rel:" + repo + tag, at: e.created_at, repo: name, url: (p.release && p.release.html_url) || gh + "/releases",
+					return { e, key: "rel:" + repo + tag, at: e.created_at, repo: name, url: (p.release && p.release.html_url) || gh + "/releases",
 						fill: () => icon("tag", "open") + "<span>" + t("released") + " <b>" + esc(tag || t("aVersion")) + "</b></span>" };
 				}
 				case "CreateEvent":
 					if (p.ref_type !== "repository") return null;
-					return { key: "repo:" + repo, at: e.created_at, repo: name, url: gh, fill: () => icon("repo", "open") + "<span>" + t("newRepo") + "</span>" };
+					return { e, key: "repo:" + repo, at: e.created_at, repo: name, url: gh, fill: () => icon("repo", "open") + "<span>" + t("newRepo") + "</span>" };
 				default:
 					return null;
 			}
 		};
 
 		const none = () => { feed.hidden = true; };
-		get(API + "/users/" + USER + "/events/public?per_page=100").then(async (events) => {
-			if (!Array.isArray(events)) return none();
+		/* github allows 60 requests an hour per visitor and this uses up to five: remember the
+		   result for a while, and if github says no, show the last one */
+		const CACHE = "inlitx.feed", FRESH = 10 * 60 * 1000;
+		let saved = null;
+		try { saved = JSON.parse(store.get(CACHE)); } catch (_) {}
+		if (!saved || !Array.isArray(saved.events) || !Array.isArray(saved.details)) saved = null;
+		const age = saved ? Date.now() - saved.at : Infinity;
+		const source = age >= 0 && age < FRESH ? Promise.resolve(null) : get(API + "/users/" + USER + "/events/public?per_page=100");
+		source.then(async (events) => {
+			const live = Array.isArray(events);
+			if (!live) {
+				if (!saved) return none();
+				events = saved.events;
+			}
 			events.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
 			const rows = [];
 			const seen = new Set();
@@ -579,7 +624,12 @@
 				if (rows.length === 4) break;
 			}
 			if (!rows.length) return none();
-			const details = await Promise.all(rows.map((r) => (r.need ? get(r.need) : null)));
+			/* only what the rows use: a full commit carries every changed file */
+			const slim = (d) => d && { commit: d.commit && { message: d.commit.message }, title: d.title, merged: d.merged, merged_at: d.merged_at };
+			const details = live ? (await Promise.all(rows.map((r) => (r.need ? get(r.need) : null)))).map(slim) : saved.details;
+			if (live && rows.every((r, k) => !r.need || details[k])) {
+				store.set(CACHE, JSON.stringify({ at: Date.now(), events: rows.map((r) => r.e), details }));
+			}
 			const render = () => {
 				feed.innerHTML = rows.map((r, k) =>
 					"<li>" + r.fill(details[k]) + '<span class="repo">' + esc(r.repo) + "</span><time>" + ago(r.at) + "</time>" +

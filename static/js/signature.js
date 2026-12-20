@@ -5,6 +5,8 @@
 	const over = host.querySelector("canvas.sigOver");
 	const img = host.querySelector("img");
 	if (!base || !over || !img) return;
+	/* very old browsers keep the plain image */
+	if (!("IntersectionObserver" in window) || !("ResizeObserver" in window)) return;
 
 	const SAMPLE = 4;
 	const PAD_COLS = 10;

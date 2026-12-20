@@ -10,7 +10,8 @@
 	const sfx = window.sfx || { whoosh() {}, bells() {}, toggle() {}, unlock() {} };
 	const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 	const KEY = "inlitx.snow";
-	let on = localStorage.getItem(KEY) !== "0";
+	const store = window.INLITX_STORE;
+	let on = store.get(KEY) !== "0";
 	const ctx = cv.getContext("2d");
 	const STEP = 2;
 	const R = 20;
@@ -52,6 +53,7 @@
 		if (!r || r.width < 10 || r.height < 1) return 0;
 		/* a spinning record can not hold snow */
 		if (c.round && document.body.classList.contains("audioOn")) return 0;
+		if (c.fade && c.fade.classList.contains("done")) return 1;
 		return c.fade ? parseFloat(getComputedStyle(c.fade).opacity) || 0 : 1;
 	};
 
@@ -71,6 +73,7 @@
 		c.pc.style.height = ch + "px";
 		const pw = Math.round(cw * dpr), ph = Math.round(ch * dpr);
 		if (c.pc.width !== pw || c.pc.height !== ph) { c.pc.width = pw; c.pc.height = ph; }
+		c.dirty = true;
 	};
 
 	const shape = (c) => {
@@ -147,7 +150,9 @@
 		flakes.push({ x: rand() * (W + 80) - 40, y: -12, depth, size, fall, phase: rand() * 6.3, ch: g[(rand() * g.length) | 0], kind: 0, vx: 0, vy: 0, life: 1 });
 	};
 
-	const burst = (x, y, amount, dir, clump, push) => {
+	/* swept snow belongs to its block: x and y are relative to it, so a touch that also
+	   scrolls the page does not leave the flakes floating somewhere else */
+	const burst = (c, x, y, amount, dir, clump, push) => {
 		if (flakes.length > 320) return;
 		if (clump) {
 			let left = amount;
@@ -155,7 +160,7 @@
 				const piece = Math.min(left, 0.8 + rand() * 2.4);
 				left -= piece;
 				flakes.push({
-					x: x + (rand() - 0.5) * 6, y: y - rand() * 3, depth: 1, size: 2, fall: 0, phase: 0,
+					c, x: x + (rand() - 0.5) * 6, y: y - rand() * 3, depth: 1, size: 2, fall: 0, phase: 0,
 					ch: rand() < 0.5 ? "*" : "+", kind: 1, life: 1,
 					vx: dir * (50 + rand() * 110) + push * 0.45 + (rand() - 0.5) * 50,
 					vy: -(70 + rand() * 150),
@@ -165,7 +170,7 @@
 		const dust = Math.max(1, Math.min(7, Math.round(amount * (clump ? 2 : 3.2))));
 		for (let k = 0; k < dust && flakes.length < 320; k++) {
 			flakes.push({
-				x: x + (rand() - 0.5) * 8, y: y - rand() * 2, depth: 0, size: 1, fall: 0, phase: 0,
+				c, x: x + (rand() - 0.5) * 8, y: y - rand() * 2, depth: 0, size: 1, fall: 0, phase: 0,
 				ch: rand() < 0.5 ? "." : "·", kind: 2, life: 1,
 				vx: dir * (30 + rand() * 140) + push * 0.3 + (rand() - 0.5) * 90,
 				vy: -(30 + rand() * 130),
@@ -181,7 +186,7 @@
 		const i0 = Math.max(0, Math.floor((px - R) / STEP));
 		const i1 = Math.min(n - 1, Math.ceil((px + R) / STEP));
 		if (i0 > i1) return 0;
-		const emit = (i, amount, d, clump) => burst(c.rect.left + i * STEP, pileTop(c, i), amount, d, clump, dx * 60);
+		const emit = (i, amount, d, clump) => burst(c, i * STEP, pileTop(c, i) - c.rect.top, amount, d, clump, dx * 60);
 		let removed = 0;
 		for (let i = i0; i <= i1; i++) {
 			const x = i * STEP;
@@ -215,6 +220,7 @@
 			if (rand() < 0.4) emit(mid, removed * 0.38, dir, true);
 		}
 		relax(h, i0 - 16, i1 + 16, 0.55);
+		c.dirty = true;
 		return removed;
 	};
 
@@ -226,20 +232,25 @@
 			const amt = c.h[i] + (c.h[i + 1] || 0) + (c.h[i + 2] || 0);
 			if (amt > 1.2) {
 				any = true;
-				burst(c.rect.left + i * STEP, pileTop(c, i), amt * 0.35, i * STEP < c.w / 2 ? -1 : 1, true, 0);
+				burst(c, i * STEP, pileTop(c, i) - c.rect.top, amt * 0.35, i * STEP < c.w / 2 ? -1 : 1, true, 0);
 			}
 		}
 		c.h.fill(0);
+		c.dirty = true;
 		if (any) { sfx.whoosh(2); wake(); }
 	};
 	window.snowShake = shake;
 
 	let px = -1, py = -1;
+	/* a new touch starts from scratch, it is not a jump from where the last one ended */
+	window.addEventListener("pointerdown", (e) => { if (e.pointerType !== "mouse") px = -1; }, { passive: true });
 	window.addEventListener("pointermove", (e) => {
 		const dx = px < 0 ? 0 : e.clientX - px;
 		px = e.clientX;
 		py = e.clientY;
 		if (!on) return;
+		/* with reduced motion the loop sleeps, so the positions may be from before a scroll */
+		if (!raf) for (const c of catchers) c.rect = c.el.getBoundingClientRect();
 		let removed = 0;
 		for (const c of catchers) {
 			const r = c.rect;
@@ -300,16 +311,18 @@
 						if (room > 0) c.h[j] += Math.min(room, amount * (d === 0 ? 0.4 : Math.abs(d) === 1 ? 0.2 : 0.1));
 					}
 					f.life = 0;
+					c.dirty = true;
 					break;
 				}
 			}
 		}
 		if (!on) {
-			for (const c of catchers) for (let i = 0; i < c.h.length; i++) c.h[i] *= Math.exp(-1.6 * dt);
+			for (const c of catchers) { c.dirty = true; for (let i = 0; i < c.h.length; i++) c.h[i] *= Math.exp(-1.6 * dt); }
 		}
 		for (let i = flakes.length - 1; i >= 0; i--) {
 			const f = flakes[i];
-			if (f.life <= 0 || f.y > H + 20 || f.x < -60 || f.x > W + 60 || f.y < -400) flakes.splice(i, 1);
+			const x = f.c ? f.c.rect.left + f.x : f.x, y = f.c ? f.c.rect.top + f.y : f.y;
+			if (f.life <= 0 || y > H + 20 || x < -60 || x > W + 60 || y < -400) flakes.splice(i, 1);
 		}
 	};
 
@@ -328,6 +341,10 @@
 		}
 		/* off screen: keep what is there, nobody sees it */
 		if (r.bottom < -40 || r.top > H + 40) return;
+		/* the glow is expensive: repaint when the pile changes, or now and then for the sparkles */
+		if (c.drawn && !c.dirty && t - c.paintedAt < 0.1) return;
+		c.dirty = false;
+		c.paintedAt = t;
 		g2.setTransform(dpr, 0, 0, dpr, 0, 0);
 		g2.clearRect(0, 0, c.pc.width / dpr, c.pc.height / dpr);
 		const X = (i) => PADX + i * STEP;
@@ -361,7 +378,10 @@
 		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 		ctx.clearRect(0, 0, W, H);
 		for (const c of catchers) drawPile(c);
-		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+		/* phones resize the canvas box when the address bar hides: map to its real box */
+		const b = cv.getBoundingClientRect();
+		const sx = cv.width / (b.width || W), sy = cv.height / (b.height || H);
+		ctx.setTransform(sx, 0, 0, sy, -b.left * sx, -b.top * sy);
 		ctx.textAlign = "center";
 		ctx.textBaseline = "middle";
 		for (let d = 0; d < 3; d++) {
@@ -371,7 +391,7 @@
 				const a = ALPHA[d] * (f.kind ? Math.max(0, f.life) : 1);
 				if (a <= 0.01) continue;
 				ctx.fillStyle = "rgba(235,243,255," + a.toFixed(3) + ")";
-				ctx.fillText(f.ch, f.x, f.y);
+				ctx.fillText(f.ch, f.c ? f.c.rect.left + f.x : f.x, f.c ? f.c.rect.top + f.y : f.y);
 			}
 		}
 	};
@@ -380,9 +400,12 @@
 		dpr = Math.min(window.devicePixelRatio || 1, 2);
 		W = window.innerWidth;
 		H = window.innerHeight;
-		cv.width = Math.round(W * dpr);
-		cv.height = Math.round(H * dpr);
-		catchers.forEach((c) => { c.w = 0; shape(c); });
+		const cw = Math.round(W * dpr), ch = Math.round(H * dpr);
+		if (cv.width !== cw) cv.width = cw;
+		if (cv.height !== ch) cv.height = ch;
+		/* phones fire resize every time the address bar hides: what was swept has to stay swept */
+		catchers.forEach(shape);
+		wake();
 	};
 
 	const loop = (ms) => {
@@ -419,7 +442,7 @@
 		btn.addEventListener("click", () => {
 			sfx.unlock();
 			on = !on;
-			localStorage.setItem(KEY, on ? "1" : "0");
+			store.set(KEY, on ? "1" : "0");
 			paint();
 			if (on) sfx.bells();
 			else sfx.toggle(false);

@@ -32,6 +32,11 @@
 	box-sizing: border-box;
 }
 
+/* the hidden attribute wins over any display set below */
+[hidden] {
+	display: none !important;
+}
+
 html {
 	-webkit-text-size-adjust: 100%;
 	scroll-behavior: smooth;
@@ -760,6 +765,23 @@ body.audioOn .vinylArm {
 	visibility: hidden;
 }
 
+/* browsers from before aspect-ratio */
+@supports not (aspect-ratio: 1) {
+	.heatGrid i::before {
+		content: "";
+		display: block;
+		padding-top: 100%;
+	}
+
+	.legend i {
+		height: 8px;
+	}
+
+	.peek {
+		height: 100px;
+	}
+}
+
 [data-l="1"] { background: #1c344d !important; }
 [data-l="2"] { background: #2d5a88 !important; }
 [data-l="3"] { background: #5a8fc6 !important; }
@@ -883,7 +905,10 @@ body.audioOn .vinylArm {
 
 .feed a {
 	position: absolute;
-	inset: 0;
+	top: 0;
+	right: 0;
+	bottom: 0;
+	left: 0;
 }
 
 .feed li:hover span {
@@ -982,7 +1007,10 @@ footer {
 /* snow */
 .snow {
 	position: fixed;
-	inset: 0;
+	top: 0;
+	right: 0;
+	bottom: 0;
+	left: 0;
 	width: 100%;
 	height: 100%;
 	pointer-events: none;
@@ -996,6 +1024,10 @@ footer {
 	bottom: 28px;
 	z-index: 30;
 	transform: translate(-50%, 8px);
+	width: max-content;
+	max-width: calc(100vw - 32px);
+	text-align: center;
+	overflow-wrap: anywhere;
 	padding: 6px 14px;
 	border-radius: 999px;
 	background: #161618;
